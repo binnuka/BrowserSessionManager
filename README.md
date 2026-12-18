@@ -39,7 +39,7 @@ Executable: `src/bin/Release/net11.0/BrowserSessionManager.exe`
 
 ### macOS / Linux
 
-GitHub Releases ship per-platform zips (`BrowserSessionManager-v1.0.0-<rid>.zip`
+GitHub Releases ship per-platform zips (`BrowserSessionManager-v<version>-<rid>.zip`
 for `win-x64`, `osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`) containing a
 native apphost binary plus all dependencies. Alternatively, build anywhere and
 run the portable dll with the .NET 11 runtime installed:
@@ -173,7 +173,7 @@ compatibility.
 
 ```
 BrowserSessionManager.csproj   (src/)  net11.0 exe; Playwright + ModelContextProtocol + Hosting + AngleSharp
-src/Program.cs                         stdio MCP host (browser-session v1.0.0)
+src/Program.cs                         stdio MCP host (browser-session v1.1.0)
 src/ScrapeTools.cs                     MCP tools: scrape_url, list_sessions, clear_session
 src/BrowserSessionManager.cs           core engine: fetch, block detection, browser solve, session persistence
 ```

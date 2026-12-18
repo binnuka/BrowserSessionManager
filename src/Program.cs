@@ -15,7 +15,7 @@ builder.Logging.AddConsole(options =>
 builder.Services
     .AddMcpServer(options =>
     {
-        options.ServerInfo = new() { Name = "browser-session", Version = "1.0.0" };
+        options.ServerInfo = new() { Name = "browser-session", Version = "1.1.0" };
         options.ServerInstructions =
             "Scrape websites with automatic bot-challenge handling. Call scrape_url for any web " +
             "page; if the site is protected (Cloudflare 'Just a moment', Turnstile, reCAPTCHA, or " +

@@ -36,7 +36,21 @@ dotnet build src/BrowserSessionManager.csproj -c Release
 ```
 
 Executable: `src/bin/Release/net11.0/BrowserSessionManager.exe`
-(portable alternative: `dotnet src/bin/Release/net11.0/BrowserSessionManager.dll`)
+
+### macOS / Linux
+
+GitHub Releases ship per-platform zips (`BrowserSessionManager-v1.0.0-<rid>.zip`
+for `win-x64`, `osx-arm64`, `osx-x64`, `linux-x64`, `linux-arm64`) containing a
+native apphost binary plus all dependencies. Alternatively, build anywhere and
+run the portable dll with the .NET 11 runtime installed:
+
+```bash
+dotnet build src/BrowserSessionManager.csproj -c Release
+dotnet src/bin/Release/net11.0/BrowserSessionManager.dll
+```
+
+For MCP client configs on macOS/Linux, point `command` at the apphost binary
+in the zip, or use `"command": "dotnet", "args": [".../BrowserSessionManager.dll"]`.
 
 ## Run as an MCP server (stdio)
 

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>BrowserSessionManager</RootNamespace>
+    <AssemblyName>BrowserSessionManager</AssemblyName>
+    <Version>1.0.0</Version>
+    <Description>MCP server: website scraping with human-in-the-loop bot-challenge solving (Cloudflare Turnstile, reCAPTCHA).</Description>
+    <InjectSystemPropertiesToAssemblies>false</InjectSystemPropertiesToAssemblies>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AngleSharp" Version="1.11.1" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Playwright" Version="1.56.0" />
+    <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
+  </ItemGroup>
+
+</Project>

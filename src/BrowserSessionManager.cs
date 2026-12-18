@@ -94,6 +94,9 @@ public sealed class BrowserSessionManager : IDisposable
             const title = document.title || '';
             if (title.includes('Just a moment') || title.includes('Attention Required')) return true;
             if (document.querySelector('iframe[src*="cloudflare"], iframe[src*="recaptcha"], .cf-turnstile, .g-recaptcha')) return true;
+            // Cloudflare "managed challenge" interstitial (e.g. Glassdoor's "Security | Glassdoor"
+            // page — it has no clickable checkbox and is not caught by the selectors above).
+            if (document.querySelector('#challenge-title, #challenge-body-1, .captcha-container')) return true;
             return false;
         }
         """;
@@ -181,14 +184,14 @@ public sealed class BrowserSessionManager : IDisposable
             using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             waitCts.CancelAfter(TimeSpan.FromSeconds(humanWaitSeconds));
 
-            HumanSolveOutcome outcome;
+            (HumanSolveOutcome outcome, string? browserContent, string? browserUrl) solve;
             try
             {
-                outcome = await RefreshSessionInBrowserAsync(uri, waitCts.Token);
+                solve = await RefreshSessionInBrowserAsync(uri, waitCts.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
-                outcome = HumanSolveOutcome.TimedOut;
+                solve = (HumanSolveOutcome.TimedOut, null, null);
             }
             catch (InvalidOperationException ex)
             {
@@ -196,18 +199,37 @@ public sealed class BrowserSessionManager : IDisposable
                 return await ToResultAsync(response, error: ex.Message);
             }
 
-            if (outcome != HumanSolveOutcome.Solved)
+            if (solve.outcome != HumanSolveOutcome.Solved)
             {
                 return await ToResultAsync(
                     response,
-                    humanWaitTimedOut: outcome == HumanSolveOutcome.TimedOut,
-                    humanClosedBrowser: outcome == HumanSolveOutcome.ClosedByUser,
-                    error: outcome == HumanSolveOutcome.TimedOut
+                    humanWaitTimedOut: solve.outcome == HumanSolveOutcome.TimedOut,
+                    humanClosedBrowser: solve.outcome == HumanSolveOutcome.ClosedByUser,
+                    error: solve.outcome == HumanSolveOutcome.TimedOut
                         ? $"Human did not solve the challenge within {humanWaitSeconds}s."
                         : "The Chrome window was closed before the challenge was solved.");
             }
 
-            // Session saved — replay the request with the fresh cookies/UA.
+            // Prefer the content the browser actually rendered. A plain HttpClient replay
+            // gets re-challenged on sites that bind cf_clearance to the browser's TLS
+            // fingerprint (e.g. Glassdoor), even though the browser itself passed.
+            if (!string.IsNullOrEmpty(solve.browserContent) && !LooksLikeChallengeHtml(solve.browserContent))
+            {
+                return new FetchResult
+                {
+                    Success = true,
+                    StatusCode = 200,
+                    FinalUrl = solve.browserUrl ?? uri.ToString(),
+                    ContentType = "text/html; charset=utf-8",
+                    Content = solve.browserContent,
+                    WasBlocked = false,
+                    HumanWindowOpened = true,
+                    SessionSaved = true,
+                };
+            }
+
+            // Session saved — replay the request with the fresh cookies/UA. This works for
+            // sites whose clearance is not fingerprint-bound (e.g. Indeed).
             ApplyHeaders(uri);
             response = await _httpClient.GetAsync(uri, cancellationToken);
             return await ToResultAsync(response, sessionSaved: true);
@@ -358,7 +380,7 @@ public sealed class BrowserSessionManager : IDisposable
         };
     }
 
-    private async Task<HumanSolveOutcome> RefreshSessionInBrowserAsync(Uri uri, CancellationToken waitCt)
+    private async Task<(HumanSolveOutcome Outcome, string? Content, string? Url)> RefreshSessionInBrowserAsync(Uri uri, CancellationToken waitCt)
     {
         IPlaywright playwright;
         IBrowser browser;
@@ -413,16 +435,35 @@ public sealed class BrowserSessionManager : IDisposable
                 JsonSerializer.Serialize(new { UserAgent = userAgent }));
 
             SyncCookiesFromStateFile(stateFile);
-            return HumanSolveOutcome.Solved;
+
+            // Capture the rendered page straight from the browser. The browser that just
+            // solved the challenge already holds the real content; sites that bind
+            // cf_clearance to the browser's TLS fingerprint (e.g. Glassdoor) would
+            // re-challenge a plain HttpClient replay of the same URL.
+            string? content = null;
+            string? finalUrl = null;
+            try
+            {
+                await page.WaitForLoadStateAsync(LoadState.DOMContentLoaded);
+                await Task.Delay(TimeSpan.FromSeconds(2)); // let client-side rendering settle
+                content = await page.ContentAsync();
+                finalUrl = page.Url;
+            }
+            catch
+            {
+                // Best effort — the caller falls back to the HttpClient replay.
+            }
+
+            return (HumanSolveOutcome.Solved, content, finalUrl);
         }
         catch (OperationCanceledException)
         {
-            return HumanSolveOutcome.TimedOut;
+            return (HumanSolveOutcome.TimedOut, null, null);
         }
         catch (PlaywrightException) when (!browser.IsConnected)
         {
             // The human closed the window (or Chrome died) mid-flow.
-            return HumanSolveOutcome.ClosedByUser;
+            return (HumanSolveOutcome.ClosedByUser, null, null);
         }
         catch (PlaywrightException ex)
         {
@@ -444,12 +485,22 @@ public sealed class BrowserSessionManager : IDisposable
         if (response.Content.Headers.ContentType?.MediaType?.Contains("text/html", StringComparison.OrdinalIgnoreCase) == true)
         {
             var html = await response.Content.ReadAsStringAsync();
-            return html.Contains("Just a moment...", StringComparison.OrdinalIgnoreCase)
-                || html.Contains("cf-turnstile", StringComparison.OrdinalIgnoreCase)
-                || html.Contains("g-recaptcha", StringComparison.OrdinalIgnoreCase);
+            return LooksLikeChallengeHtml(html);
         }
 
         return false;
+    }
+
+    /// <summary>True when an HTML body is (or was) a bot-protection challenge page.</summary>
+    private static bool LooksLikeChallengeHtml(string html)
+    {
+        return html.Contains("Just a moment...", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("cf-turnstile", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("g-recaptcha", StringComparison.OrdinalIgnoreCase)
+            // Cloudflare "managed challenge" interstitial (e.g. Glassdoor "Security | Glassdoor").
+            || html.Contains("challenge-title", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("captcha-container", StringComparison.OrdinalIgnoreCase)
+            || html.Contains("Enable JavaScript and cookies to continue", StringComparison.OrdinalIgnoreCase);
     }
 
     private void ApplyHeaders(Uri uri)
@@ -499,17 +550,39 @@ public sealed class BrowserSessionManager : IDisposable
 
         foreach (var cookie in cookiesArray.EnumerateArray())
         {
-            var name = cookie.GetProperty("name").GetString()!;
-            var value = cookie.GetProperty("value").GetString()!;
-            var domain = cookie.GetProperty("domain").GetString()!;
-            var path = cookie.GetProperty("path").GetString() ?? "/";
-            var expires = cookie.GetProperty("expires").GetDouble();
+            string name, value, domain, path;
+            double expires;
+            try
+            {
+                name = cookie.GetProperty("name").GetString()!;
+                value = cookie.GetProperty("value").GetString()!;
+                domain = cookie.GetProperty("domain").GetString()!;
+                path = cookie.GetProperty("path").GetString() ?? "/";
+                expires = cookie.GetProperty("expires").GetDouble();
+            }
+            catch
+            {
+                // Malformed cookie entry (missing field) — skip it.
+                continue;
+            }
 
             // Skip expired cookies
             if (expires > 0 && DateTimeOffset.FromUnixTimeSeconds((long)expires).UtcDateTime < DateTime.UtcNow)
                 continue;
 
-            container.Add(new System.Net.Cookie(name, value, path, domain));
+            // Some sites persist cookie values that .NET's Cookie parser rejects as
+            // invalid (for example JSON blobs such as Google's g_state). Skipping just
+            // that one cookie is safe: the clearance / bot-management cookies that
+            // actually unblock the request (cf_clearance, __cf_bm, …) always carry
+            // valid values, so the replay still succeeds.
+            try
+            {
+                container.Add(new System.Net.Cookie(name, value, path, domain));
+            }
+            catch
+            {
+                // Invalid name/value/domain for .NET's Cookie — skip this cookie.
+            }
         }
     }
 
